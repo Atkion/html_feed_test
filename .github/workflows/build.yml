@@ -13,6 +13,61 @@ jobs:
         with:
           repository: Ichicoro/horizon-overlay
           ref: 84c31664d9f1d2482a181603a1588fb0c35269b6
+      - name: Fix full-height pages and pause the page while the panel is closed
+        shell: python
+        run: |
+          from pathlib import Path
+
+          src = Path("app/src/main/java/sh/zelda/htmlfeed")
+
+          def patch(name, *edits):
+              path = src / name
+              text = path.read_text()
+              for old, new in edits:
+                  assert text.count(old) == 1, f"{name}: expected one match for {old!r}"
+                  text = text.replace(old, new)
+              path.write_text(text)
+
+          # Without explicit layout params, WebView reports a zero-height viewport,
+          # so anything sized with 100vh is invisible.
+          patch("hub/WebCard.kt", (
+              "            WebView(context).apply {\n",
+              "            WebView(context).apply {\n"
+              "                layoutParams = android.view.ViewGroup.LayoutParams(\n"
+              "                    android.view.ViewGroup.LayoutParams.MATCH_PARENT,\n"
+              "                    android.view.ViewGroup.LayoutParams.MATCH_PARENT,\n"
+              "                )\n",
+          ))
+
+          # Tell the page when it is hidden, so it can't hold the screen awake from
+          # behind the home screen, and so it refreshes when it is shown again.
+          patch("HubOverlay.kt",
+              ("    private var webView: WebView? = null\n",
+               "    private var webView: WebView? = null\n"
+               "    private var webActive = false\n\n"
+               "    private fun setWebActive(active: Boolean) {\n"
+               "        if (webActive == active) return\n"
+               "        webActive = active\n"
+               "        if (active) webView?.onResume() else webView?.onPause()\n"
+               "    }\n"),
+              ("onWebView = { webView = it },",
+               "onWebView = { webView = it; if (!webActive) it?.onPause() },"),
+              ("        this.progress = progress.coerceIn(0f, 1f)\n",
+               "        this.progress = progress.coerceIn(0f, 1f)\n"
+               "        setWebActive(progress > 0f)\n"),
+              ("                progress = 1f\n",
+               "                progress = 1f\n"
+               "                setWebActive(true)\n"),
+              ("            PanelState.CLOSED -> progress = 0f\n",
+               "            PanelState.CLOSED -> {\n"
+               "                progress = 0f\n"
+               "                setWebActive(false)\n"
+               "            }\n"),
+              ("        webView?.onResume()\n        reload()\n",
+               "        if (isOpen) setWebActive(true)\n        reload()\n"),
+              ("        webView?.onPause()\n        lifecycleRegistry",
+               "        setWebActive(false)\n        lifecycleRegistry"),
+          )
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
