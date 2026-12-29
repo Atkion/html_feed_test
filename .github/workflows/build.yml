@@ -1,0 +1,27 @@
+name: Build HTML Feed
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Ichicoro/horizon-overlay
+          ref: 84c31664d9f1d2482a181603a1588fb0c35269b6
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: |
+            25
+            21
+      - run: ./gradlew :app:assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: html-feed
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
