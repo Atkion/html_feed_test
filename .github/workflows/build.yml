@@ -32,12 +32,103 @@ jobs:
           # so anything sized with 100vh is invisible.
           patch("hub/WebCard.kt", (
               "            WebView(context).apply {\n",
-              "            WebView(context).apply {\n"
+              "            PageWebView(context).apply {\n"
               "                layoutParams = android.view.ViewGroup.LayoutParams(\n"
               "                    android.view.ViewGroup.LayoutParams.MATCH_PARENT,\n"
               "                    android.view.ViewGroup.LayoutParams.MATCH_PARENT,\n"
               "                )\n",
+          ), (
+              "                webViewClient = WebViewClient() // keep navigation inside the overlay\n",
+              "",
+          ), (
+              "            if (view.tag != url) {\n"
+              "                view.tag = url\n"
+              "                view.loadUrl(url)\n"
+              "            }\n",
+              "            view.show(url)\n",
           ))
+
+          # Load only while the panel is open, and retry failed loads.
+          (src / "hub/PageWebView.kt").write_text("""package sh.zelda.htmlfeed.hub
+
+          import android.annotation.SuppressLint
+          import android.content.Context
+          import android.webkit.WebResourceError
+          import android.webkit.WebResourceRequest
+          import android.webkit.WebResourceResponse
+          import android.webkit.WebView
+          import android.webkit.WebViewClient
+
+          @SuppressLint("ViewConstructor")
+          class PageWebView(context: Context) : WebView(context) {
+              private var active = false
+              private var target: String? = null
+              private var needsLoad = false
+              private val retry = Runnable { loadIfNeeded() }
+
+              init {
+                  webViewClient = object : WebViewClient() {
+                      override fun onReceivedError(
+                          view: WebView,
+                          request: WebResourceRequest,
+                          error: WebResourceError,
+                      ) {
+                          if (request.isForMainFrame) loadFailed()
+                      }
+
+                      override fun onReceivedHttpError(
+                          view: WebView,
+                          request: WebResourceRequest,
+                          errorResponse: WebResourceResponse,
+                      ) {
+                          if (request.isForMainFrame && errorResponse.statusCode >= 500) loadFailed()
+                      }
+                  }
+              }
+
+              fun show(url: String) {
+                  if (url == target) return
+                  target = url
+                  needsLoad = true
+                  loadIfNeeded()
+              }
+
+              private fun loadFailed() {
+                  needsLoad = true
+                  removeCallbacks(retry)
+                  if (active) postDelayed(retry, RETRY_MS)
+              }
+
+              private fun loadIfNeeded() {
+                  val url = target ?: return
+                  if (!active || !needsLoad) return
+                  needsLoad = false
+                  loadUrl(url)
+              }
+
+              override fun onResume() {
+                  super.onResume()
+                  active = true
+                  loadIfNeeded()
+              }
+
+              override fun onPause() {
+                  active = false
+                  removeCallbacks(retry)
+                  super.onPause()
+              }
+
+              override fun destroy() {
+                  active = false
+                  removeCallbacks(retry)
+                  super.destroy()
+              }
+
+              private companion object {
+                  const val RETRY_MS = 5_000L
+              }
+          }
+          """)
 
           # Tell the page when it is hidden, so it can't hold the screen awake from
           # behind the home screen, and so it refreshes when it is shown again.
@@ -51,7 +142,7 @@ jobs:
                "        if (active) webView?.onResume() else webView?.onPause()\n"
                "    }\n"),
               ("onWebView = { webView = it },",
-               "onWebView = { webView = it; if (!webActive) it?.onPause() },"),
+               "onWebView = { webView = it; if (webActive) it?.onResume() else it?.onPause() },"),
               ("        this.progress = progress.coerceIn(0f, 1f)\n",
                "        this.progress = progress.coerceIn(0f, 1f)\n"
                "        setWebActive(progress > 0f)\n"),
